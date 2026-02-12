@@ -26,11 +26,33 @@ import argparse
 import collections
 import glob
 import numpy as np
-from multiprocessing import Pool, set_start_method
+from multiprocessing import Pool, freeze_support, set_start_method
 import platform
 
-if platform.system() == 'Darwin':
-    set_start_method('fork')
+def configure_start_method():
+    if platform.system() == 'Darwin':
+        try:
+            set_start_method('fork')
+        except RuntimeError:
+            pass
+
+
+def init_worker(worker_config):
+    global modes, indexes, grid, itot, jtot, ktot, starttime, endtime, sampletime
+    global iotimeprec, precision, compression
+
+    modes = worker_config['modes']
+    indexes = worker_config['indexes']
+    itot = worker_config['itot']
+    jtot = worker_config['jtot']
+    ktot = worker_config['ktot']
+    starttime = worker_config['starttime']
+    endtime = worker_config['endtime']
+    sampletime = worker_config['sampletime']
+    iotimeprec = worker_config['iotimeprec']
+    precision = worker_config['precision']
+    compression = worker_config['compression']
+    grid = mht.Read_grid(itot, jtot, ktot, order=worker_config['order'])
 
 def convert_to_nc(variables):
     # Loop over the different variables and crosssections
@@ -137,110 +159,128 @@ def convert_to_nc(variables):
 
 
 
-# Parse command line and namelist options
-cross_modes = ['xy', 'xz', 'yz']
-parser = argparse.ArgumentParser(
-    description='Convert MicroHH binary cross-sections to netCDF4 files.')
-parser.add_argument(
-    '-m',
-    '--modes',
-    nargs='*',
-    help='mode of the cross section',
-    choices=cross_modes)
-parser.add_argument('-f', '--filename', help='ini file name')
-parser.add_argument('-d', '--directory', help='directory')
-parser.add_argument('-v', '--vars', nargs='*', help='variable names')
-parser.add_argument('-x', '--index', nargs='*', help='indices', type=int)
-parser.add_argument('-t0', '--starttime', help='first time step to be parsed')
-parser.add_argument('-t1', '--endtime', help='last time step to be parsed')
-parser.add_argument(
-    '-tstep',
-    '--sampletime',
-    help='time interval to be parsed')
-parser.add_argument(
-    '-p',
-    '--precision',
-    help='precision',
-    choices=[
-        'single',
-         'double'])
-parser.add_argument(
-    '-n',
-    '--nprocs',
-    help='Number of processes',
-    type=int,
-    default=1)
-parser.add_argument(
-    '-c',
-    '--nocompression',
-    help='do not compress the netcdf file',
-    action='store_true')
+def main():
 
-parser.add_argument(
-    '-o',
-    '--order',
-    help='order',
-    choices=[
-        2, 4], type = int)
+    configure_start_method()
 
-args = parser.parse_args()
+    # Parse command line and namelist options
+    cross_modes = ['xy', 'xz', 'yz']
+    parser = argparse.ArgumentParser(
+        description='Convert MicroHH binary cross-sections to netCDF4 files.')
+    parser.add_argument(
+        '-m',
+        '--modes',
+        nargs='*',
+        help='mode of the cross section',
+        choices=cross_modes)
+    parser.add_argument('-f', '--filename', help='ini file name')
+    parser.add_argument('-d', '--directory', help='directory')
+    parser.add_argument('-v', '--vars', nargs='*', help='variable names')
+    parser.add_argument('-x', '--index', nargs='*', help='indices', type=int)
+    parser.add_argument('-t0', '--starttime', help='first time step to be parsed')
+    parser.add_argument('-t1', '--endtime', help='last time step to be parsed')
+    parser.add_argument(
+        '-tstep',
+        '--sampletime',
+        help='time interval to be parsed')
+    parser.add_argument(
+        '-p',
+        '--precision',
+        help='precision',
+        choices=[
+            'single',
+             'double'])
+    parser.add_argument(
+        '-n',
+        '--nprocs',
+        help='Number of processes',
+        type=int,
+        default=1)
+    parser.add_argument(
+        '-c',
+        '--nocompression',
+        help='do not compress the netcdf file',
+        action='store_true')
 
-if args.directory is not None:
-    os.chdir(args.directory)
+    parser.add_argument(
+        '-o',
+        '--order',
+        help='order',
+        choices=[
+            2, 4], type = int)
 
-modes = args.modes
-indexes = args.index
+    args = parser.parse_args()
 
-nl = mht.Read_namelist(args.filename)
-itot = nl['grid']['itot']
-jtot = nl['grid']['jtot']
-ktot = nl['grid']['ktot']
+    if args.directory is not None:
+        os.chdir(args.directory)
 
-starttime = float(
-    args.starttime) if args.starttime is not None else nl['time']['starttime']
-endtime = float(
-    args.endtime) if args.endtime is not None else nl['time']['endtime']
-sampletime = float(
-    args.sampletime) if args.sampletime is not None else nl['cross']['sampletime']
-
-if args.modes is None:
-    modes = list(nl['cross'].keys() & cross_modes)
-
-    # Check if there are paths in the cross-list
-    if 'xy' not in modes:
-        for v in nl['cross']['crosslist']:
-            if 'path' in v:
-                modes.append('xy')
-                break
-else:
     modes = args.modes
+    indexes = args.index
 
-if 'iotimeprec' in nl['time']:
-    iotimeprec = nl['time']['iotimeprec']
-else:
-    iotimeprec = 0.
+    nl = mht.Read_namelist(args.filename)
+    itot = nl['grid']['itot']
+    jtot = nl['grid']['jtot']
+    ktot = nl['grid']['ktot']
 
-variables = args.vars if args.vars is not None else nl['cross']['crosslist']
+    starttime = float(
+        args.starttime) if args.starttime is not None else nl['time']['starttime']
+    endtime = float(
+        args.endtime) if args.endtime is not None else nl['time']['endtime']
+    sampletime = float(
+        args.sampletime) if args.sampletime is not None else nl['cross']['sampletime']
 
-# In case variables is a single string, convert to list.
-variables = [ variables ] if not isinstance(variables, list) else variables
+    if args.modes is None:
+        modes = list(nl['cross'].keys() & cross_modes)
 
-precision = args.precision
-nprocs = args.nprocs if args.nprocs is not None else len(variables)
-compression = not(args.nocompression)
-try:
-    order = args.order if args.order is not None else nl['grid']['swspatialorder']
-except KeyError:
-    order = 2
+        # Check if there are paths in the cross-list
+        if 'xy' not in modes:
+            for v in nl['cross']['crosslist']:
+                if 'path' in v:
+                    modes.append('xy')
+                    break
+    else:
+        modes = args.modes
 
-# End option parsing
-grid = mht.Read_grid(itot, jtot, ktot, order = order)
+    if 'iotimeprec' in nl['time']:
+        iotimeprec = nl['time']['iotimeprec']
+    else:
+        iotimeprec = 0.
 
-chunks = [variables[i::nprocs] for i in range(nprocs)]
+    variables = args.vars if args.vars is not None else nl['cross']['crosslist']
 
-pool = Pool(processes=nprocs)
+    # In case variables is a single string, convert to list.
+    variables = [ variables ] if not isinstance(variables, list) else variables
 
-pool.imap_unordered(convert_to_nc, chunks)
+    precision = args.precision
+    nprocs = args.nprocs if args.nprocs is not None else len(variables)
+    compression = not(args.nocompression)
+    try:
+        order = args.order if args.order is not None else nl['grid']['swspatialorder']
+    except KeyError:
+        order = 2
 
-pool.close()
-pool.join()
+    chunks = [variables[i::nprocs] for i in range(nprocs)]
+
+    worker_config = {
+        'modes': modes,
+        'indexes': indexes,
+        'itot': itot,
+        'jtot': jtot,
+        'ktot': ktot,
+        'starttime': starttime,
+        'endtime': endtime,
+        'sampletime': sampletime,
+        'iotimeprec': iotimeprec,
+        'precision': precision,
+        'compression': compression,
+        'order': order,
+    }
+
+    with Pool(processes=nprocs, initializer=init_worker, initargs=(worker_config,)) as pool:
+        for _ in pool.imap_unordered(convert_to_nc, chunks):
+            pass
+
+
+if __name__ == '__main__':
+    freeze_support()
+    main()

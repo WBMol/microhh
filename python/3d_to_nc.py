@@ -25,9 +25,31 @@ import argparse
 import os
 import glob
 import struct
-import time as tm
 import numpy as np
-from multiprocessing import Pool
+from multiprocessing import Pool, freeze_support
+
+
+def init_worker(worker_config):
+    global grid, itot, jtot, ktot, kmax, starttime, endtime, sampletime
+    global doubledump, iotimeprec, precision, perslice, compression
+
+    itot = worker_config['itot']
+    jtot = worker_config['jtot']
+    ktot = worker_config['ktot']
+    kmax = worker_config['kmax']
+    starttime = worker_config['starttime']
+    endtime = worker_config['endtime']
+    sampletime = worker_config['sampletime']
+    doubledump = worker_config['doubledump']
+    iotimeprec = worker_config['iotimeprec']
+    precision = worker_config['precision']
+    perslice = worker_config['perslice']
+    compression = worker_config['compression']
+
+    grid = mht.Read_grid(itot, jtot, ktot, order=worker_config['order'])
+    if kmax < ktot:
+        grid.dim['z'] = grid.dim['z'][:kmax]
+        grid.dim['zh'] = grid.dim['zh'][:kmax+1]
 
 def convert_to_nc(variables):
     half_level_vars = ['w', 'lflx', 'sflx']
@@ -89,117 +111,127 @@ def convert_to_nc(variables):
             print("Failed to create %s" % filename)
 
 
-# Parse command line and namelist options
-parser = argparse.ArgumentParser(
-    description='Convert MicroHH 3D binary to netCDF4 files.')
-parser.add_argument('-d', '--directory', help='directory')
-parser.add_argument('-f', '--filename', help='ini file name')
-parser.add_argument('-v', '--vars', nargs='*', help='variable names')
-parser.add_argument(
-    '-p',
-    '--precision',
-    help='precision',
-    choices=[
-        'single',
-         'double'])
-parser.add_argument(
-    '-o',
-    '--order',
-    help='order',
-    choices=[
-        2, 4], type = int)
-parser.add_argument(
-    '-t0',
-    '--starttime',
-    help='first time step to be parsed',
-    type=float)
-parser.add_argument(
-    '-t1',
-    '--endtime',
-    help='last time step to be parsed',
-    type=float)
-parser.add_argument(
-    '-tstep',
-    '--sampletime',
-    help='time interval to be parsed',
-    type=float)
-parser.add_argument(
-    '-s',
-    '--perslice',
-    help='read/write per horizontal slice',
-    action='store_true')
-parser.add_argument(
-    '-c',
-    '--nocompression',
-    help='do not compress the netcdf file',
-    action='store_true')
-parser.add_argument(
-    '-kmax',
-    '--kmax',
-    help='reduce vertical extent 3D files',
-    type=int)
+def main():
+    # Parse command line and namelist options
+    parser = argparse.ArgumentParser(
+        description='Convert MicroHH 3D binary to netCDF4 files.')
+    parser.add_argument('-d', '--directory', help='directory')
+    parser.add_argument('-f', '--filename', help='ini file name')
+    parser.add_argument('-v', '--vars', nargs='*', help='variable names')
+    parser.add_argument(
+        '-p',
+        '--precision',
+        help='precision',
+        choices=[
+            'single',
+             'double'])
+    parser.add_argument(
+        '-o',
+        '--order',
+        help='order',
+        choices=[
+            2, 4], type = int)
+    parser.add_argument(
+        '-t0',
+        '--starttime',
+        help='first time step to be parsed',
+        type=float)
+    parser.add_argument(
+        '-t1',
+        '--endtime',
+        help='last time step to be parsed',
+        type=float)
+    parser.add_argument(
+        '-tstep',
+        '--sampletime',
+        help='time interval to be parsed',
+        type=float)
+    parser.add_argument(
+        '-s',
+        '--perslice',
+        help='read/write per horizontal slice',
+        action='store_true')
+    parser.add_argument(
+        '-c',
+        '--nocompression',
+        help='do not compress the netcdf file',
+        action='store_true')
+    parser.add_argument(
+        '-kmax',
+        '--kmax',
+        help='reduce vertical extent 3D files',
+        type=int)
 
-parser.add_argument('-n', '--nprocs', help='Number of processes', type=int)
+    parser.add_argument('-n', '--nprocs', help='Number of processes', type=int)
 
-args = parser.parse_args()
+    args = parser.parse_args()
 
-if args.directory is not None:
-    os.chdir(args.directory)
+    if args.directory is not None:
+        os.chdir(args.directory)
 
-nl = mht.Read_namelist(args.filename)
-itot = nl['grid']['itot']
-jtot = nl['grid']['jtot']
-ktot = nl['grid']['ktot']
-kmax = args.kmax if args.kmax is not None else ktot
-kmax = min(kmax, ktot)
+    nl = mht.Read_namelist(args.filename)
+    itot = nl['grid']['itot']
+    jtot = nl['grid']['jtot']
+    ktot = nl['grid']['ktot']
+    kmax = args.kmax if args.kmax is not None else ktot
+    kmax = min(kmax, ktot)
 
-starttime = args.starttime if args.starttime is not None else nl['time']['starttime']
-endtime = args.endtime if args.endtime is not None else nl['time']['endtime']
-sampletime = args.sampletime if args.sampletime is not None else nl['dump']['sampletime']
-try:
-    doubledump = (nl['dump']['swdoubledump']==1)
-except:
-    doubledump = False
+    starttime = args.starttime if args.starttime is not None else nl['time']['starttime']
+    endtime = args.endtime if args.endtime is not None else nl['time']['endtime']
+    sampletime = args.sampletime if args.sampletime is not None else nl['dump']['sampletime']
+    try:
+        doubledump = (nl['dump']['swdoubledump']==1)
+    except Exception:
+        doubledump = False
 
-try:
-    iotimeprec = nl['time']['iotimeprec']
-except KeyError:
-    iotimeprec = 0.
+    try:
+        iotimeprec = nl['time']['iotimeprec']
+    except KeyError:
+        iotimeprec = 0.
 
-variables = args.vars if args.vars is not None else nl['dump']['dumplist']
-if isinstance(variables, str):
-    variables = [variables]
+    variables = args.vars if args.vars is not None else nl['dump']['dumplist']
+    if isinstance(variables, str):
+        variables = [variables]
 
-precision = args.precision
-perslice = args.perslice
-compression = not(args.nocompression)
-nprocs = args.nprocs if args.nprocs is not None else len(variables)
+    precision = args.precision
+    perslice = args.perslice
+    compression = not(args.nocompression)
+    nprocs = args.nprocs if args.nprocs is not None else len(variables)
 
-try:
-    order = args.order if args.order is not None else nl['grid']['swspatialorder']
-except KeyError:
-    order = 2
+    try:
+        order = args.order if args.order is not None else nl['grid']['swspatialorder']
+    except KeyError:
+        order = 2
 
-# Calculate the number of iterations
-for time in np.arange(starttime, endtime, sampletime):
-    otime = int(round(time / 10**iotimeprec))
-    if not glob.glob('*.{0:07d}'.format(otime)):
-        endtime = time - sampletime
-        break
+    # Calculate the number of iterations
+    for time in np.arange(starttime, endtime, sampletime):
+        otime = int(round(time / 10**iotimeprec))
+        if not glob.glob('*.{0:07d}'.format(otime)):
+            endtime = time - sampletime
+            break
 
-niter = int((endtime - starttime) / sampletime + 1)
+    chunks = [variables[i::nprocs] for i in range(nprocs)]
+    worker_config = {
+        'itot': itot,
+        'jtot': jtot,
+        'ktot': ktot,
+        'kmax': kmax,
+        'starttime': starttime,
+        'endtime': endtime,
+        'sampletime': sampletime,
+        'doubledump': doubledump,
+        'iotimeprec': iotimeprec,
+        'precision': precision,
+        'perslice': perslice,
+        'compression': compression,
+        'order': order,
+    }
 
-grid = mht.Read_grid(itot, jtot, ktot, order = order)
+    with Pool(processes=nprocs, initializer=init_worker, initargs=(worker_config,)) as pool:
+        for _ in pool.imap_unordered(convert_to_nc, chunks):
+            pass
 
-if kmax < ktot:
-    grid.dim['z'] = grid.dim['z'][:kmax]
-    grid.dim['zh'] = grid.dim['zh'][:kmax+1]
 
-chunks = [variables[i::nprocs] for i in range(nprocs)]
-
-pool = Pool(processes=nprocs)
-
-pool.imap_unordered(convert_to_nc, chunks)
-
-pool.close()
-pool.join()
+if __name__ == '__main__':
+    freeze_support()
+    main()
